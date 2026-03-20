@@ -106,12 +106,41 @@ export class SmartExtractor {
    * Extract memories from a conversation text and persist them.
    * Returns extraction statistics.
    */
+  /**
+   * Pre-filter: reject conversation text that is purely system/transport noise.
+   * These patterns should NEVER reach the LLM extraction step.
+   */
+  private isTransportNoise(text: string): boolean {
+    const NOISE_PATTERNS = [
+      /^\[media attached: \/Users\//,                          // raw media path prefix
+      /prefer the message tool \(media\/path\/filePath\)/,     // tool instruction injection
+      /Conversation info \(untrusted metadata\)/,              // OpenClaw metadata block
+      /^\[Queued messages while agent was busy\]/,             // queued message wrapper
+      /"message_id":\s*"/,                                     // raw JSON message metadata
+      /"sender_id":\s*"\+\d+"/,                                // raw JSON sender metadata
+      /To send an image back, prefer the message tool/,        // media instruction boilerplate
+      /Avoid absolute paths \(MEDIA:\/\.\.\.\)/,               // security instruction text
+    ];
+    // Check the first 500 chars — noise patterns appear at the start
+    const head = text.slice(0, 500);
+    return NOISE_PATTERNS.some((p) => p.test(head));
+  }
+
   async extractAndPersist(
     conversationText: string,
     sessionKey: string = "unknown",
     options: ExtractPersistOptions = {},
   ): Promise<ExtractionStats> {
     const stats: ExtractionStats = { created: 0, merged: 0, skipped: 0 };
+
+    // Step 0: Pre-filter transport noise BEFORE LLM call (saves tokens + prevents junk)
+    if (this.isTransportNoise(conversationText)) {
+      this.log(
+        `memory-pro: smart-extractor: transport noise pre-filtered, skipping LLM extraction`,
+      );
+      return stats;
+    }
+
     const targetScope = options.scope ?? this.config.defaultScope ?? "global";
     const scopeFilter =
       options.scopeFilter && options.scopeFilter.length > 0
